@@ -21,6 +21,10 @@ const I = {
 };
 
 /* ---------- 預設分類 ---------- */
+const TRIP_KW_V1 = ['景點', '旅遊', '步道', '秘境', '露營', '門票', '打卡', '看海', '夜景', '一日遊', '老街', '溫泉'];
+/* 第 2 版加上國外旅遊常見字(沖繩、自由行…),舊用戶啟動時補進去 */
+const TRIP_KW_V2 = ['自由行', '行程', '必去', '海灘', '水族館', '神社', '浮潛', '跳島', '沖繩', '沖縄', '日本', '韓國', '東京', '大阪', '京都', '北海道', '首爾', '釜山'];
+const TRIP_KW = TRIP_KW_V1.concat(TRIP_KW_V2);
 function defaultCats() {
   return [
     { id: 'food', name: '美食', fields: [
@@ -36,7 +40,7 @@ function defaultCats() {
       { id: 'season', name: '適合季節', type: 'multi', options: ['春', '夏', '秋', '冬'] },
       { id: 'cost', name: '費用', type: 'text' },
       { id: 'status', name: '狀態', type: 'single', options: ['想去', '去過'] }],
-      keywords: ['景點', '旅遊', '步道', '秘境', '露營', '門票', '打卡', '看海', '夜景', '一日遊', '老街', '溫泉'] },
+      keywords: TRIP_KW.slice() },
     { id: 'recipe', name: '食譜', fields: [
       { id: 'name', name: '料理名稱', type: 'text' },
       { id: 'ing', name: '主要食材', type: 'text' },
@@ -169,7 +173,8 @@ function kindOf(u) { const s = (u || '').toLowerCase(); if (s.includes('/shorts/
 
 /* ---------- 判斷分類與抓欄位(規則版,完全在手機上跑) ---------- */
 function classify(text) {
-  const r = CATS.map(c => { const hit = c.keywords.filter(k => k && text.includes(k)); return { c, hit, score: hit.length }; })
+  const low = text.toLowerCase();
+  const r = CATS.map(c => { const hit = c.keywords.filter(k => k && low.includes(String(k).toLowerCase())); return { c, hit, score: hit.length }; })
     .sort((a, b) => b.score - a.score);
   return r[0] || { c: null, hit: [], score: 0 };
 }
@@ -213,9 +218,27 @@ function zhFirst(n) {
   if (m && /[A-Za-z]/.test(m[1])) return (m[2].trim() + ' ' + m[1].trim()).trim();
   return n.replace(/([\u4e00-\u9fff])([A-Za-z])/, '$1 $2');
 }
+/* 國外貼文常寫「📍 古宇利島」「📍沖繩|美國村」:取 📍 後面那段當名稱(跳過只是地區名、或像地址的) */
+function pinName(t) {
+  const re = /📍\s*([^\n📍]{2,40})/gu; let m;
+  while ((m = re.exec(t))) {
+    const parts = m[1].split(/[|｜/／,，、·・>》→]/).map(x => x.replace(/^(地點|地址|位置|店名)[:：]?/, '').replace(/[\u{1F000}-\u{1FFFF}☀-➿️]/gu, '').trim()).filter(Boolean);
+    for (const p of parts) {
+      if (p.length < 2 || p.length > 24) continue;
+      if (/\d/.test(p) && /[號号丁目番地〒]|-\d/.test(p)) continue; /* 地址 */
+      if (TW_CITY.test(p) && /[市縣]/.test(p)) continue;
+      const norm = p.replace(/^(日本|韓國)/, '').replace(/[縣県都府市]$/, '').replace('縄', '繩').replace('沖绳', '沖繩');
+      if (!norm || OVERSEAS.some(([l]) => l === norm || l === norm + '道')) continue; /* 只寫「沖繩」「東京都」這種地區名 */
+      if (COUNTRY.test(p) && p.length <= 4) continue;
+      return p;
+    }
+  }
+  return '';
+}
 function extractName(t, c) {
   if (!c || !['food', 'trip'].includes(c.id)) return '';
   const nb = nameBeforeAddress(t); if (nb) return zhFirst(nb);
+  const pin = pinName(t); if (pin) return zhFirst(pin);
   if (c.id !== 'food') return '';
   const K = '(?:麻糬|拉麵|咖啡|食堂|餐廳|小吃|麵店|甜點|冰店|早午餐|火鍋|麵|飯|粥|豆花|燒肉|鍋|館)';
   const pats = [
@@ -255,7 +278,10 @@ function analyze(input) {
   const c = r.c; d.cat = c.id;
   if (r.score < 2 && SET.askWhenUnsure) d.state = 'unsure';
   const filled = [];
-  const name = extractName(text, c), addr = extractAddress(text);
+  const name = extractName(text, c);
+  /* 沒有台灣地址:有國外地區就先填地區(例如「沖繩」),地圖查座標時會一起用 */
+  let addr = extractAddress(text);
+  if (!addr) { const flat = text.replace(/\s+/g, ''); const os = overseasOf(flat); const tw = flat.match(TW_CITY); if (os && (!tw || os.i < tw.index)) addr = os.label; }
   c.fields.forEach(f => {
     if (f.id === 'name' && name) { d.values.name = name; filled.push(f.name); }
     else if (f.type === 'location' && addr) { d.values[f.id] = addr; filled.push(f.name); }
@@ -305,12 +331,36 @@ async function saveSet() { await store.setMeta('settings', SET); }
 function titleOf(it) { return (it.values && it.values.name) || (it.note ? (it.note.split('\n').find(l => /[\u4e00-\u9fff]{2}|[A-Za-z]{3}/.test(l)) || '').slice(0, 18) : '') || ((it.platform || '連結') + (it.kind ? ' ' + it.kind : '') + ' · 內容待補'); }
 function itemText(it) { const c = cat(it.cat); const v = Object.values(it.values || {}).map(x => Array.isArray(x) ? x.join(' ') : x).join(' '); return [v, it.note, it.platform, c ? c.name : ''].join(' ').toLowerCase(); }
 function isDone(it) { const sf = statusField(it); return !!(sf && it.values && it.values.status === sf.options[sf.options.length - 1]); }
+/* 國外地區:日文地址用「沖縄、県」,中文用「沖繩、縣」,兩種都要認得;也認常見的小地名(北谷、古宇利島…) */
+const OVERSEAS = [
+  ['沖繩', /沖[繩縄绳]|okinawa|那[霸覇]|北谷|恩納|國際通|国際通|美[國国]村|古宇利|美麗海|美ら海|瀨長島|瀬長島|今歸仁|今帰仁|讀谷|読谷|名護|本部町|石垣島?|宮古島|萬座毛|万座毛|殘波|残波|知念|南城市|豐見城|豊見城|系滿|糸満|浦添|宜野灣|宜野湾/i],
+  ['東京', /東京|tokyo|新宿|[澀渋]谷|[淺浅]草|銀座|池袋|秋葉原|台場|晴空塔|吉祥寺|下北澤|下北沢/i],
+  ['大阪', /大阪|osaka|難波|道頓堀|心[齋斎]橋|梅田|環球影城/i],
+  ['京都', /京都|kyoto|嵐山|清水寺|祇園|伏見[稻稲]荷/i],
+  ['北海道', /北海道|hokkaido|札幌|小樽|函館|富良野|美瑛|旭川|二世古/i],
+  ['福岡', /福岡|fukuoka|博多|太宰府/i],
+  ['名古屋', /名古屋|nagoya/i], ['奈良', /奈良/], ['神戶', /神[戶戸]|kobe/i], ['橫濱', /[橫横][濱浜]|yokohama/i], ['鎌倉', /鎌倉|江之島|江ノ島/],
+  ['首爾', /首[爾尔]|seoul|弘大|明洞|聖水洞|益善洞|北村韓屋/i], ['釜山', /釜山|busan|海雲台/i], ['濟州', /濟州|济州|jeju/i],
+  ['香港', /香港|hong ?kong|尖沙咀|旺角|銅鑼灣/i], ['澳門', /澳門|澳门|macau/i], ['曼谷', /曼谷|bangkok/i], ['清邁', /清邁|chiang ?mai/i]
+];
+const COUNTRY = /(日本|韓國|韩国|泰國|越南|新加坡|馬來西亞|japan|korea)/i;
+/* 找文字裡最先出現的國外地區,回傳 { label, i } */
+function overseasOf(t) {
+  let best = null;
+  for (const [label, re] of OVERSEAS) { const m = t.match(re); if (m && (!best || m.index < best.i)) best = { label, i: m.index }; }
+  return best;
+}
+const TW_CITY = /(台北|臺北|新北|桃園|台中|臺中|台南|臺南|高雄|新竹|基隆|嘉義|宜蘭|花蓮|屏東|彰化|南投|雲林|苗栗|台東|臺東)/;
 function areaOf(it) {
   const v = it.values || {};
   /* 先看地點欄,沒有再看店名、重點(例如說明寫「台中北區 泰奶麻糬豆花」) */
   for (const src of [v.loc, v.name, it.note]) {
     const t = (src || '').replace(/\s+/g, ''); if (!t) continue;
-    const cityM = t.match(/(台北|臺北|新北|桃園|台中|臺中|台南|臺南|高雄|新竹|基隆|嘉義|宜蘭|花蓮|屏東|彰化|南投|雲林|苗栗|台東|臺東)/);
+    const cityM = t.match(TW_CITY);
+    /* 國外地點比台灣縣市先出現(或根本沒有台灣縣市),就算國外 */
+    const os = overseasOf(t);
+    if (os && (!cityM || os.i < cityM.index)) return os.label;
+    if (!cityM && src === v.loc) { const cm = t.match(COUNTRY); if (cm) return cm[1].replace('韩国', '韓國').replace(/^japan$/i, '日本').replace(/^korea$/i, '韓國'); }
     const city = cityM ? cityM[1].replace('臺', '台') : '';
     const after = cityM ? t.slice(t.indexOf(cityM[1]) + cityM[1].length).replace(/^[市縣]/, '') : '';
     let dist = (after.match(/^([\u4e00-\u9fa5]{1,3}?[區鄉鎮])/) || t.match(/(東區|西區|南區|北區|中區)/) || [])[1] || '';
@@ -985,7 +1035,7 @@ async function act(a, ds) {
       }
       let cap = ad.caption; let ytAuthor = '';
       /* 有 IG 連結就先抓貼文原文(比截圖辨識準);抓不到或明顯被截短才用辨識的文字 */
-      if (igCode(ad.url) || (proxyBase() && /threads\.(net|com)\//.test(ad.url))) { S.busy = '讀取貼文原文…'; render(); const c = cleanShared(await fetchIgCaption(ad.url) || '');
+      if (igCode(ad.url) || thUrl(ad.url)) { S.busy = '讀取貼文原文…'; render(); const c = cleanShared(await fetchIgCaption(ad.url) || '');
         const mine = (cap || '').replace(/\s/g, '').length, got = c.replace(/\s/g, '').length;
         if (got >= 6 && (!mine || got >= mine * 0.7)) { cap = c; toast('已讀到貼文原文'); } }
       if (ytId(ad.url)) { S.busy = '讀取 YouTube 標題…'; render(); const info = await ytTitle(ad.url); if (info) { cap = [info.title, cap].filter(Boolean).join('\n'); ytAuthor = info.author; } }
@@ -1010,13 +1060,17 @@ async function act(a, ds) {
     case 'save': {
       const d = S.draft; if (!d.cat) return;
       const nu = normalizeUrl(d.url || '');
-      const dupe = nu && ITEMS.find(x => x.url === nu && x.id !== d.id); if (dupe) { toast('這個連結已經存過:' + titleOf(dupe)); return; }
+      const dupe = nu && ITEMS.find(x => x.url === nu && x.id !== d.id);
+      /* 之前存成空白卡(沒抓到內容)的同一連結:直接用這次的內容蓋過去,不要擋 */
+      const blank = x => !(x.note || '').trim() && !Object.values(x.values || {}).some(v => (Array.isArray(v) ? v.length : v) && !/^(想|待)/.test(String(v)));
+      if (dupe && !d.id && blank(dupe)) { d.id = dupe.id; d.at = dupe.at; if ((!d.images || !d.images.length) && dupe.images) d.images = dupe.images; d._replaced = true; }
+      else if (dupe) { toast('這個連結已經存過:' + titleOf(dupe)); return; }
       if ((!d.images || !d.images.length) && ytThumb(nu)) d.images = [ytThumb(nu)];
       const it = { id: d.id || uid(), url: nu, platform: platformOf(nu) || d.platform, kind: kindOf(nu) || d.kind, cat: d.cat, values: d.values, note: d.note.trim(), images: d.images, at: d.at || Date.now() };
       if (d.sample) it.sample = true;
       if (d.geo && (d.geo.src === 'google' || (d.values.loc || '') === (d._loc || ''))) it.geo = d.geo;
       await store.putItem(it); const i = ITEMS.findIndex(x => x.id === it.id); i >= 0 ? ITEMS[i] = it : ITEMS.push(it);
-      const isNew = !d.id; S.draft = null; S.add = null; if (isNew) { S.tab = 'all'; S.q = ''; go('feed'); } else { S.detail = it.id; go('detail'); } toast(isNew ? '已存進' + cat(it.cat).name : '已儲存');
+      const isNew = !d.id || d._replaced; S.draft = null; S.add = null; if (isNew) { S.tab = 'all'; S.q = ''; go('feed'); } else { S.detail = it.id; go('detail'); } toast(isNew ? '已存進' + cat(it.cat).name : '已儲存');
       if (isNew && ITEMS.length === 1) store.persist();
       if (isNew && !it.sample) { BK.since++; await store.setMeta('savedSinceBackup', BK.since); }
       if (!hasGeo(it)) geoQueue();
@@ -1182,6 +1236,17 @@ const IG_PROXIES = [
 ];
 /* 自己的轉接服務(Cloudflare Worker,見 worker/ig-proxy.js):比公用轉接穩,有設定就優先用 */
 const IG_PROXY = ''; /* 部署後把 Worker 網址填這裡,或到「設定」貼上 */
+/* Threads:沒有自己的轉接服務時,改用公用轉接讀貼文頁(先讀貼文頁的 og 標籤,不行再讀嵌入頁) */
+function thUrl(u) { const m = (u || '').match(/threads\.(?:net|com)\/(@[\w.]+)\/post\/([\w-]+)/i); return m ? 'https://www.threads.com/' + m[1] + '/post/' + m[2] : ''; }
+async function thHtml(th) {
+  const ok = h => /og:(description|image)/i.test(h || '') && !/<title>\s*Threads\s*<\/title>/i.test(h) ? h : '';
+  for (const target of [th, th + '/embed']) {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 7000);
+    try { const h = await Promise.any(IG_PROXIES.map(mk => fetch(mk(target), { signal: ctl.signal }).then(r => r.ok ? r.text() : '').then(x => { if (!ok(x)) throw new Error('no meta'); return x; }))); ctl.abort(); return h; }
+    catch (e) {} finally { clearTimeout(tm); }
+  }
+  return '';
+}
 function proxyBase() { return ((SET.proxy || IG_PROXY) || '').trim().replace(/\/+$/, ''); }
 async function proxyMeta(url) {
   const b = proxyBase(); if (!b) return null;
@@ -1190,6 +1255,7 @@ async function proxyMeta(url) {
 }
 async function fetchIgCaption(url) {
   const pm = await proxyMeta(url); if (pm && pm.description) return pm.description;
+  const th = thUrl(url); if (th) { const h = await thHtml(th); return h ? captionFromHtml(h) : ''; }
   const ig = igCode(url); if (!ig) return '';
   const embed = 'https://www.instagram.com/' + ig.type + '/' + ig.code + '/embed/captioned/';
   const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 5000); /* 最多等 5 秒,同時問幾個轉接服務 */
@@ -1249,6 +1315,10 @@ function captionFromHtml(h) {
 async function fetchIgCover(url) {
   const pm = await proxyMeta(url);
   if (pm && pm.image) { try { const ctl = new AbortController(); setTimeout(() => ctl.abort(), 12000); const r = await fetch(proxyBase() + '/img?u=' + encodeURIComponent(pm.image), { signal: ctl.signal }); if (r.ok) return await shrink(await r.blob(), 1000); } catch (e) {} }
+  const th = thUrl(url);
+  if (th) { try { const h = await thHtml(th); const m = h && (h.match(/<meta[^>]*property="og:image"[^>]*content="([^"]+)"/i) || h.match(/<meta[^>]*content="([^"]+)"[^>]*property="og:image"/i)); if (!m) return null;
+    const src = decodeHtml(m[1]); const blob = await Promise.any(IG_PROXIES.map(mk => { const ctl = new AbortController(); setTimeout(() => ctl.abort(), 8000); return fetch(mk(src), { signal: ctl.signal }).then(r => { if (!r.ok) throw new Error('bad'); return r.blob(); }); }));
+    return blob && /^image\//.test(blob.type || 'image/jpeg') ? await shrink(blob, 1000) : null; } catch (e) { return null; } }
   const ig = igCode(url); if (!ig) return null;
   const embed = 'https://www.instagram.com/' + ig.type + '/' + ig.code + '/embed/captioned/';
   const viaProxy = (target, kind) => Promise.any(IG_PROXIES.map(mk => { const ctl = new AbortController(); setTimeout(() => ctl.abort(), 8000);
@@ -1267,7 +1337,7 @@ async function fetchIgCover(url) {
 /* 沒有照片的 IG 貼文:背景補抓封面圖,每筆只試一次 */
 async function fillCovers() {
   for (const it of ITEMS.slice()) {
-    if (it.sample || (it.coverTries || 0) >= 3 || !(igCode(it.url) || (proxyBase() && /threads\.(net|com)\//.test(it.url))) || (it.images || []).some(x => x.data || x.url)) continue;
+    if (it.sample || (it.coverTries || 0) >= 3 || !(igCode(it.url) || thUrl(it.url)) || (it.images || []).some(x => x.data || x.url)) continue;
     it.coverTries = (it.coverTries || 0) + 1; const im = await fetchIgCover(it.url);
     if (im) it.images = [im, ...(it.images || [])];
     await store.putItem(it);
@@ -1369,6 +1439,7 @@ async function pasteShared() {
   CATS = (await store.getMeta('cats')) || defaultCats();
   const food = CATS.find(c => c.id === 'food'); const kf = food && food.fields.find(f => f.id === 'kind'); if (kf && !kf.options.includes('泰式')) kf.options.push('泰式'); if (kf && !kf.options.includes('麵食')) kf.options.push('麵食');
   SET = Object.assign({ askWhenUnsure: false, keyMode: 'builtin', ownKey: '', gcap: 150, gphoto: true }, (await store.getMeta('settings')) || {});
+  if ((SET.kwV || 0) < 2) { const tr = CATS.find(c => c.id === 'trip'); if (tr) { TRIP_KW_V2.forEach(k => { if (!tr.keywords.includes(k)) tr.keywords.push(k); }); await saveCats(); } SET.kwV = 2; await saveSet(); }
   if (!SET.autoCatV) { SET.askWhenUnsure = false; SET.autoCatV = 1; await saveSet(); }
   GU = (await store.getMeta('gusage')) || null;
   ITEMS = await store.allItems();
