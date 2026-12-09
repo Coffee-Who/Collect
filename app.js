@@ -1217,6 +1217,21 @@ async function importFile(f) {
   } catch (err) { toast('匯入失敗:' + err.message); }
 }
 
+/* 一鍵加入多筆:#pack=add/xxx.json(只收同網站 add/ 資料夾裡的檔案),已存過的(同 id)跳過 */
+async function importPack() {
+  const m = location.hash.match(/(?:^#|&)pack=([\w\-\/]+\.json)/); if (!m) return false;
+  history.replaceState(null, '', location.pathname);
+  if (!/^add\/[\w\-]+\.json$/.test(m[1])) { toast('連結格式不對'); return true; }
+  try {
+    const r = await fetch(m[1], { cache: 'no-cache' }); if (!r.ok) throw new Error('找不到檔案');
+    const data = await r.json(); if (data.app !== 'clipbox' || !Array.isArray(data.items)) throw new Error('不是這個 App 的資料');
+    let n = 0; for (const it of data.items) { if (!ITEMS.find(x => x.id === it.id)) { ITEMS.push(it); await store.putItem(it); n++; } }
+    if (n) { BK.since += n; await store.setMeta('savedSinceBackup', BK.since); }
+    S.view = 'feed'; render(); toast(n ? '已加入 ' + n + ' 筆' : '這些都已經存過了');
+  } catch (err) { toast('加入失敗:' + err.message); }
+  return true;
+}
+
 /* ---------- 從分享或捷徑帶進來(?url= / ?text= / ?title=) ---------- */
 /* 捷徑抓來的 IG 說明(og:description):解開 HTML 編碼、去掉「N 個讚 - 帳號 於 日期:」前綴 */
 function cleanShared(t) {
@@ -1453,8 +1468,10 @@ async function pasteShared() {
   setTimeout(geoQueue, 1500);
   setTimeout(fillCovers, 2500);
   if (fromShare) await runShared();
+  await importPack();
   /* 頁面已經開著時,只改 # 不會重新載入:監聽 hashchange 照樣處理 */
   window.addEventListener('hashchange', async () => {
+    if (/(^|[#&])pack=/.test(location.hash)) { await importPack(); return; }
     if (!/(^|[#&])(text|url|img)=/.test(location.hash)) return;
     if (incoming() !== undefined && S.view === 'add') await runShared();
   });
